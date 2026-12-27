@@ -578,6 +578,8 @@ export interface ComboSearch {
   readonly drawing: readonly Action[];
   /** How many cycles the search closed, won or not. */
   readonly cycles: number;
+  /** The moves it simulated, of its `nodes`. */
+  readonly moves: number;
 }
 
 /** `findComboLine`, with the moves it found that only draw the game. */
@@ -673,14 +675,14 @@ export function searchCombos(
       while (hunt.open.length > 0 && spend.left > stop && !exhausted(spend)) {
         const at = hunt.open.reduce((best, node, i) => (node.rank <= hunt.open[best]!.rank ? i : best), 0);
         const line = goOn(hunt, hunt.open.splice(at, 1)[0]!);
-        if (line !== null) return { line, drawing, cycles };
+        if (line !== null) return { line, drawing, cycles, moves: limits.nodes - spend.left };
       }
     }
   }
 
   // No win: the best board a loop leaves, if it's far enough ahead of
   // passing (our turn played out from here, as the line's was).
-  if (limits.value === undefined || closed.length === 0) return { line: null, drawing, cycles };
+  if (limits.value === undefined || closed.length === 0) return { line: null, drawing, cycles, moves: limits.nodes - spend.left };
   const value = limits.value;
   const scoring: Spend = { left: limits.valueNodes ?? limits.nodes, ...(limits.expired !== undefined ? { expired: limits.expired } : {}) };
   let best: { readonly line: ComboLine; readonly value: number } | null = null;
@@ -692,10 +694,10 @@ export function searchCombos(
     const cycle = { start: from, length: steps.length - from, times: left.repeats };
     best = { line: { combo: hunt.combo, steps: left.steps, repeats: left.repeats, wins: false, cycle }, value: left.value };
   }
-  if (best === null) return { line: null, drawing, cycles };
+  if (best === null) return { line: null, drawing, cycles, moves: limits.nodes - spend.left };
   const ends = [passOut(state, registry, me), spendOut(state, registry, me)].filter((end): end is GameState => end !== null);
   const without = Math.max(...ends.map(value));
-  return { line: ends.length > 0 && best.value >= without + (limits.margin ?? 0) ? best.line : null, drawing, cycles };
+  return { line: ends.length > 0 && best.value >= without + (limits.margin ?? 0) ? best.line : null, drawing, cycles, moves: limits.nodes - spend.left };
 }
 
 /** Whether `end` — a line's state with our turn played on from it (our

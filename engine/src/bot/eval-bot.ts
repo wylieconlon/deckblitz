@@ -675,8 +675,13 @@ const COMBO_VALUE_NODES = 300;
  * count. */
 const COMBO_CLOCK_BUDGETS = 3;
 
-/** The most times a turn a combo line is searched for, each on another board. */
+/** The most times a turn a combo line is searched for, each on another board,
+ * and the simulated moves under which a search isn't one of them: with a
+ * Lotus Petal of three out it ends after a handful, for want of mana, and
+ * three of those left Thassa's Oracle and Demonic Consultation unasked with
+ * the third Petal down. */
 const COMBO_ASKS = 3;
+const COMBO_ASK_SHORT = 60;
 
 /** The least a decision may take once its turn's allowance is all but gone
  * (`EvalBotOptions.turnBudgetMs`): v1's answer and passing, weighed, on any
@@ -2712,7 +2717,7 @@ export class EvalBotController extends HeuristicBotController {
   private comboPlayed: { readonly turn: number; readonly out: number } | null = null;
   /** The boards a line was searched for on this turn, with the combos that
    * were ready there, and the time those searches took. */
-  private comboAsked: { turn: number; boards: string[]; ms: number } = { turn: -1, boards: [], ms: 0 };
+  private comboAsked: { turn: number; boards: string[]; long: number; ms: number } = { turn: -1, boards: [], long: 0, ms: 0 };
   /** The moves that search found only draw the game this turn (a loop no
    * one can stop, which never wins: `ComboSearch.drawing`), by what they
    * play: left out of the candidates. */
@@ -3170,7 +3175,8 @@ export class EvalBotController extends HeuristicBotController {
    * over — or a new line, searched for at our main phase's priority with
    * nothing on the stack once a combo Spellbook lists is assembled, once a
    * turn for each set of combos ready and again, up to {@link COMBO_ASKS}
-   * times, as our permanents change.
+   * times beside the short ones ({@link COMBO_ASK_SHORT}), as our permanents
+   * and our floating mana change.
    */
   private comboStep(view: ControllerView): Action | null {
     if (!this.comboLines) return null;
@@ -3199,7 +3205,7 @@ export class EvalBotController extends HeuristicBotController {
     // one whose copies have yet to attack.
     const out = state.turnOrder.filter((p) => state.players[p]?.hasLost === true).length;
     if (this.comboPlayed !== null) {
-      if (this.comboPlayed.turn === state.turn.number && out > this.comboPlayed.out) this.comboAsked = { turn: -1, boards: [], ms: 0 };
+      if (this.comboPlayed.turn === state.turn.number && out > this.comboPlayed.out) this.comboAsked = { turn: -1, boards: [], long: 0, ms: 0 };
       this.comboPlayed = null;
     }
     const ready = readyCombos(state, me, this.combosOfDeck(state));
@@ -3211,11 +3217,12 @@ export class EvalBotController extends HeuristicBotController {
       state.turn.number,
       ...ready.map((c) => c.cards.map((card) => card.name).join("+")),
       state.zones.shared.battlefield.filter((id) => state.objects[id]?.controller === me && !state.objects[id]?.isToken).length,
+      poolSize(state.players[me].manaPool),
     ].join();
-    if (this.comboAsked.turn !== state.turn.number) this.comboAsked = { turn: state.turn.number, boards: [], ms: 0 };
+    if (this.comboAsked.turn !== state.turn.number) this.comboAsked = { turn: state.turn.number, boards: [], long: 0, ms: 0 };
     const asks = this.comboAsked;
     const left = this.allowed * COMBO_CLOCK_BUDGETS - asks.ms;
-    if (asks.boards.includes(asked) || asks.boards.length >= COMBO_ASKS || (this.timeBudgetMs !== Infinity && left <= 0)) return null;
+    if (asks.boards.includes(asked) || asks.long >= COMBO_ASKS || (this.timeBudgetMs !== Infinity && left <= 0)) return null;
     asks.boards.push(asked);
     // A win first, with the whole budget. Failing that, if some loop closed,
     // one played for the board it leaves when that's well ahead of passing
@@ -3235,6 +3242,7 @@ export class EvalBotController extends HeuristicBotController {
       valueNodes: COMBO_VALUE_NODES,
     });
     asks.ms += this.now() - began;
+    if (searched.moves > COMBO_ASK_SHORT) asks.long += 1;
     this.comboDraws =
       searched.drawing.length > 0 ? { turn: state.turn.number, keys: new Set(searched.drawing.map(drawKey)) } : null;
     const found = searched.line;

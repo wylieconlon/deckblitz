@@ -128,6 +128,22 @@ describe("combo lines", () => {
     expect(named[0]).not.toBe("Wastes");
   });
 
+  it("searches again as each Lotus Petal lands, until there is mana for Thassa's Oracle and Demonic Consultation", () => {
+    const whole: ComboTable = { names: ["Thassa's Oracle", "Demonic Consultation"], combos: [[1, 1, 0, "HB", 1, "H"]] };
+    const game = table();
+    for (const name of ["Thassa's Oracle", "Demonic Consultation"]) on(game, name, "hand");
+    const bot = new EvalBotController(A, registry, { comboTable: () => whole });
+    const played = (): string => {
+      const action = bot.act(game.controllerView(A));
+      return action.type === "cast-spell" ? game.state.objects[action.card]!.cardName : action.type;
+    };
+    for (let petals = 0; petals < 3; petals += 1) {
+      expect(played()).not.toBe("Thassa's Oracle");
+      on(game, "Lotus Petal");
+    }
+    expect(played()).toBe("Thassa's Oracle");
+  });
+
   it("keeps a combo's spells together a land short of casting both", () => {
     // One of them was cast for what it does alone the turn before the two
     // would have won.
