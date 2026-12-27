@@ -103,6 +103,31 @@ describe("combo lines", () => {
     expect(hunt(["Phyrexian Altar", "Forsaken Miner", "Blood Artist"]).won).toBe(true);
   });
 
+  /** Alice with `lands`, and `battlefield` and `hand` as named, three
+   * opponents at 40: the line her combos of `pieces` come to. */
+  function line(pieces: Record<string, string>, lands: readonly string[], battlefield: readonly string[], hand: readonly string[]) {
+    const seats = [A, B, asPlayerId("carol"), asPlayerId("dave")];
+    const game = Game.create({ seed: 3, registry, decks: seats.map((player) => ({ player, cards: Array<string>(40).fill("Wastes") })) });
+    game.advanceUntil((s) => s.priority.holder === A && s.turn.step === "precombat-main");
+    for (const player of seats) game.state.zones.perPlayer[player].hand = [];
+    for (const name of [...lands, ...battlefield]) on(game, name);
+    for (const name of hand) on(game, name, "hand");
+    const cards = Object.entries(pieces).map(([name, zones]) => ({ name, zones }));
+    return findComboLine(game.state, registry, A, [{ id: "", cards, produces: [], popularity: 1 }]);
+  }
+  const casts = (found: ReturnType<typeof line>): string[] =>
+    (found?.steps ?? []).filter((s) => s.action.type === "cast-spell").map((s) => s.what.split("|")[1]!);
+
+  it("names a card not in the library with Demonic Consultation, in answer to Thassa's Oracle", () => {
+    const found = line({ "Thassa's Oracle": "HB", "Demonic Consultation": "H" }, ["Island", "Island", "Swamp"], [], ["Thassa's Oracle", "Demonic Consultation"]);
+    expect(found?.wins).toBe(true);
+    // The Oracle first: Consultation on its own is a library gone for nothing.
+    expect(casts(found)).toEqual(["Thassa's Oracle", "Demonic Consultation"]);
+    const named = found!.steps.flatMap((s) => (s.action.type === "choose-card-name" ? [s.action.name] : []));
+    expect(named).toHaveLength(1);
+    expect(named[0]).not.toBe("Wastes");
+  });
+
   it("keeps a combo's spells together a land short of casting both", () => {
     // One of them was cast for what it does alone the turn before the two
     // would have won.

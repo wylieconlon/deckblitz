@@ -46,6 +46,7 @@
 import type { Action, LegalAction } from "../actions.js";
 import type { TargetRef } from "../target.js";
 import { isManaAbility } from "../abilities.js";
+import { isNameableAs } from "../card-names.js";
 import type { CardRegistry } from "../cards.js";
 import { HeuristicBotController } from "../controller.js";
 import { Game } from "../game.js";
@@ -56,6 +57,7 @@ import { poolSize } from "../mana.js";
 import { candidateActions } from "./candidates.js";
 import type { ComboPiece } from "./combo-worth.js";
 import { SPELLBOOK_COMBOS } from "./combos.generated.js";
+import { namedDigIn } from "./dig.js";
 import { offerPolarities, pendingTargetPolarities } from "../target-polarity.js";
 import type { Polarity } from "../target-polarity.js";
 import { rollout } from "./simulate.js";
@@ -490,6 +492,7 @@ interface Move {
 const ONTO_THE_STACK = 2;
 const WRONG_WAY = 2;
 const GIVES_A_PIECE = 1;
+const LIBRARY_GONE = 6;
 
 /** A position on a line: its pieces' standing, and what we've gained. */
 interface Mark {
@@ -497,7 +500,8 @@ interface Mark {
   /** The signature's cards, sorted: what {@link apart} counts. */
   readonly standing: readonly string[];
   /** What the signature leaves out of two positions that go on differently:
-   * what the stack is aimed at, and which mana is floating. */
+   * what the stack is aimed at, which mana is floating, and whether our
+   * library is gone. */
   readonly open: string;
   readonly gains: readonly number[];
   /** Steps taken to reach it. */
@@ -953,11 +957,12 @@ function describe(state: GameState, action: Action, me: PlayerId): string {
     targets?: readonly (TargetRef | null)[];
     modes?: readonly number[];
     manaColors?: readonly string[];
+    name?: string;
   };
   const targets = (a.targets ?? []).map((t) =>
     t === null ? "-" : t.kind === "object" ? nameOf(state, t.object) : t.player === me ? "p:me" : "p:them",
   );
-  return [a.type, nameOf(state, a.card), nameOf(state, a.source), a.abilityIndex ?? "", nameOf(state, a.sacrifice), targets.join("+"), ...(a.modes !== undefined ? [a.modes.join("+")] : []), ...(a.manaColors !== undefined ? [a.manaColors.join("")] : [])].join("|");
+  return [a.type, nameOf(state, a.card), nameOf(state, a.source), a.abilityIndex ?? "", nameOf(state, a.sacrifice), targets.join("+"), ...(a.modes !== undefined ? [a.modes.join("+")] : []), ...(a.manaColors !== undefined ? [a.manaColors.join("")] : []), ...(a.name !== undefined ? [a.name] : [])].join("|");
 }
 
 /** `action` played on a copy of `game` (`inPlace`: on `game` itself, for a
@@ -1003,6 +1008,16 @@ function movesOf(game: Game, registry: CardRegistry, me: PlayerId, pieces: Reado
     // or a "you may" is asked the other ways too, v1's first: it turns down
     // the {4} Nim Deathmantle brings a creature back for.
     const usual = new HeuristicBotController(me, registry).act(game.controllerView(me));
+    // A dig (Demonic Consultation) for a name that isn't in our library exiles
+    // all of it: what Thassa's Oracle asks for. For one that is, how much it
+    // exiles is luck. It is done last, in answer to the Oracle's own trigger,
+    // where there is a choice: with the library gone first, a counterspell on
+    // her loses.
+    if (awaiting.kind === "choose-card-name" && awaiting.options === undefined && namedDigIn(awaiting.then) !== null) {
+      const absent = nameNotIn(state, registry, me, pieces, awaiting.filter);
+      const cost = state.zones.shared.stack.some((id) => state.objects[id]?.controller === me && !isPiece(id)) ? 1 : LIBRARY_GONE;
+      return [absent === undefined ? { action: usual, cost: 0 } : { action: { type: "choose-card-name", player: me, name: absent }, cost }];
+    }
     if (awaiting.kind !== "choose-modes" || usual.type !== "choose-modes") return [{ action: usual, cost: 0 }];
     const picks: number[][] = awaiting.minModes === 0 || awaiting.orNone === true ? [[]] : [];
     if (awaiting.minModes <= 1) awaiting.modes.forEach((_, i) => picks.push([i]));
@@ -1032,6 +1047,19 @@ function movesOf(game: Game, registry: CardRegistry, me: PlayerId, pieces: Reado
     }
   }
   return out;
+}
+
+/** A card name `me`'s library holds no copy of: a piece's, which we have in
+ * front of us. */
+function nameNotIn(
+  state: GameState,
+  registry: CardRegistry,
+  me: PlayerId,
+  pieces: ReadonlySet<string>,
+  filter: Parameters<typeof isNameableAs>[2],
+): string | undefined {
+  const library = new Set((state.zones.perPlayer[me]?.library ?? []).flatMap((id) => pieceNames(state.objects[id]?.cardName ?? "")));
+  return [...pieces].find((name) => !library.has(name) && isNameableAs(registry, name, filter));
 }
 
 const colorsByPieces = new WeakMap<ReadonlySet<string>, ReadonlySet<string>>();
@@ -1192,10 +1220,11 @@ function mark(state: GameState, registry: CardRegistry, me: PlayerId, pieces: Re
   standing.sort();
   const stack = state.zones.shared.stack.map((id) => state.objects[id]?.cardName ?? "?").join(",");
   const awaiting = state.awaiting === null ? "" : state.awaiting.kind;
+  const decked = state.zones.perPlayer[me]?.library.length === 0 ? "/no library" : "";
   return {
     signature: `${standing.join(";")}|${stack}|${awaiting}`,
     standing,
-    open: `${state.zones.shared.stack.map((id) => aimOf(state, id)).join()}/${(state.players[me]?.manaPool ?? []).map((unit) => `${unit.type}${unit.count ?? 1}`).sort().join("")}`,
+    open: `${state.zones.shared.stack.map((id) => aimOf(state, id)).join()}/${(state.players[me]?.manaPool ?? []).map((unit) => `${unit.type}${unit.count ?? 1}`).sort().join("")}${decked}`,
     gains: gainsOf(state, registry, me, pieces),
     at,
   };
