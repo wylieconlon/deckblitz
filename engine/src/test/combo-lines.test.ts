@@ -154,6 +154,14 @@ describe("combo lines", () => {
     expect(found?.wins).toBe(true);
   });
 
+  it("spends the mana Basalt Monolith makes with Kinnan on the Walking Ballista in hand", () => {
+    const pieces = { "Basalt Monolith": "B", "Kinnan, Bonder Prodigy": "B" };
+    const found = line(pieces, ["Forest", "Forest"], Object.keys(pieces), ["Walking Ballista"]);
+    expect(found?.wins).toBe(true);
+    expect(casts(found)).toContain("Walking Ballista");
+    expect(line(pieces, ["Forest", "Forest"], Object.keys(pieces), [])?.wins ?? false).toBe(false);
+  });
+
   it("keeps a combo's spells together a land short of casting both", () => {
     // One of them was cast for what it does alone the turn before the two
     // would have won.

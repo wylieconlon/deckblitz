@@ -50,6 +50,7 @@ import { computeCharacteristics } from "../characteristics.js";
 import { isNameableAs } from "../card-names.js";
 import type { CardRegistry } from "../cards.js";
 import { HeuristicBotController } from "../controller.js";
+import type { ControllerView, PlayerController } from "../controller.js";
 import { Game } from "../game.js";
 import type { ObjectId, PlayerId } from "../primitives.js";
 import type { GameState } from "../state.js";
@@ -61,7 +62,7 @@ import { SPELLBOOK_COMBOS } from "./combos.generated.js";
 import { namedDigIn } from "./dig.js";
 import { offerPolarities, pendingTargetPolarities } from "../target-polarity.js";
 import type { Polarity } from "../target-polarity.js";
-import { rollout } from "./simulate.js";
+import { CombatRolloutController, SpendingRolloutController, rollout } from "./simulate.js";
 import { boardKey, passOut, spendOut } from "./turn-plan.js";
 
 /** One combo as `combos.generated.ts` holds it (Commander Spellbook's). */
@@ -475,6 +476,11 @@ interface Node {
   readonly marks: readonly Mark[];
   /** What its moves cost, together (`Move.cost`). */
   readonly cost: number;
+  /** Whether a piece was tapped for mana on the way (`Move.forMana`). The
+   * payer taps Basalt Monolith to untap itself once, and Forests the next
+   * time round, so a line that taps it first is another line, though it
+   * comes to the same position. */
+  readonly forMana: boolean;
   /** Its place in the queue, the least first: {@link promise}. */
   readonly rank: number;
 }
@@ -490,6 +496,8 @@ interface Node {
 interface Move {
   readonly action: Action;
   readonly cost: number;
+  /** A piece tapped for mana, rather than left to the payer. */
+  readonly forMana?: boolean;
 }
 const ONTO_THE_STACK = 2;
 const WRONG_WAY = 2;
@@ -594,7 +602,10 @@ export function searchCombos(
 ): ComboSearch {
   const drawing: Action[] = [];
   const spend: Spend = { left: limits.nodes, ...(limits.expired !== undefined ? { expired: limits.expired } : {}) };
-  const outAtStart = outOf(state);
+  // What our attack alone does this turn is no win of the line's: played out
+  // only for a line that puts someone out, since it takes as long as many moves.
+  let attacked: number | null = null;
+  const putsOut = (out: number): boolean => out > outOf(state) && out > (attacked ??= outOf(passOut(state, registry, me) ?? state));
   const closed: Closed[] = [];
   let cycles = 0;
 
@@ -605,7 +616,7 @@ export function searchCombos(
     const pieces = new Set(combo.cards.flatMap((c) => [c.name, ...c.name.split(" // ")]));
     const game = Game.fromSnapshot(state, { registry });
     const here = mark(game.state, registry, me, pieces, 0);
-    return { combo, pieces, open: [{ game, steps: [], marks: [here], cost: 0, rank: 0 }], reached: new Map([[positionOf(here), 0]]) };
+    return { combo, pieces, open: [{ game, steps: [], marks: [here], cost: 0, forMana: false, rank: 0 }], reached: new Map([[positionOf(here), 0]]) };
   });
 
   /** Every move from `node`, each a position to go on from; the line where
@@ -614,7 +625,7 @@ export function searchCombos(
     const { combo, pieces } = hunt;
     const tried = new Set<string>();
     const children: Node[] = [];
-    for (const { action: move, cost } of movesOf(node.game, registry, me, pieces)) {
+    for (const { action: move, cost, forMana: taps } of movesOf(node.game, registry, me, pieces)) {
       // Two moves that do the same thing to the same names are one: which of
       // three opponents a ping starts with is no different loop.
       const what = describe(node.game.state, move, me);
@@ -644,7 +655,7 @@ export function searchCombos(
         // The repeats are played on `next` itself: what it was is kept, for
         // the board the loop leaves if nothing wins.
         const first = next.state;
-        const line = repeatedToWin(Game.fromSnapshot(first, { registry }), registry, me, pieces, steps, loop.at, limits.repeats, outAtStart, spend, limits.trace).win;
+        const line = repeatedToWin(Game.fromSnapshot(first, { registry }), registry, me, pieces, steps, loop.at, limits.repeats, putsOut, spend, limits.trace).win;
         limits.trace?.([], "CYCLE", line === null ? "no win" : `wins after ${line.repeats} repeats`);
         if (line !== null) {
           const cycle = { start: loop.at, length: steps.length - loop.at, times: line.repeats };
@@ -658,12 +669,13 @@ export function searchCombos(
         continue;
       }
       if (node.marks.some((m) => m.signature === here.signature) || steps.length >= limits.depth) continue;
-      const position = positionOf(here);
+      const forMana = node.forMana || taps === true;
+      const position = `${positionOf(here)}${forMana ? "|for mana" : ""}`;
       const reached = hunt.reached.get(position);
       if (reached !== undefined && reached <= steps.length) continue;
       hunt.reached.set(position, steps.length);
       const total = node.cost + cost;
-      children.push({ game: next, steps, marks: [...node.marks, here], cost: total, rank: promise(total, here, node.marks) });
+      children.push({ game: next, steps, marks: [...node.marks, here], cost: total, forMana, rank: promise(total, here, node.marks) });
     }
     // Of two as promising the later goes on first, so a line is followed
     // before the next is begun: the likeliest move last.
@@ -690,7 +702,7 @@ export function searchCombos(
   let best: { readonly line: ComboLine; readonly value: number } | null = null;
   for (const { hunt, state: first, steps, from } of closed.slice(0, LOOPS_VALUED)) {
     if (exhausted(scoring)) break;
-    const left = repeatedToWin(Game.fromSnapshot(first, { registry }), registry, me, hunt.pieces, steps, from, MAX_VALUE_REPEATS, outAtStart, scoring, limits.trace, value).best;
+    const left = repeatedToWin(Game.fromSnapshot(first, { registry }), registry, me, hunt.pieces, steps, from, MAX_VALUE_REPEATS, putsOut, scoring, limits.trace, value).best;
     limits.trace?.([], "CYCLE", left === null ? "leaves nothing" : `leaves ${left.value.toFixed(1)} at ${left.repeats}`);
     if (left === null || (best !== null && left.value <= best.value)) continue;
     const cycle = { start: from, length: steps.length - from, times: left.repeats };
@@ -704,11 +716,11 @@ export function searchCombos(
 
 /** Whether `end` — a line's state with our turn played on from it (our
  * attack as v1's) — is won for `me`: the game over with us its winner, or
- * more opponents out than when the line began. */
-function wins(end: GameState | null, me: PlayerId, outAtStart: number): end is GameState {
+ * more opponents out than there would be without the line (`putsOut`). */
+function wins(end: GameState | null, me: PlayerId, putsOut: (out: number) => boolean): end is GameState {
   if (end === null) return false;
   if (end.result.over) return end.result.winner === me;
-  return outOf(end) > outAtStart && end.players[me]?.hasLost !== true;
+  return end.players[me]?.hasLost !== true && putsOut(outOf(end));
 }
 
 /** How many players are out of `state`'s game. */
@@ -758,7 +770,7 @@ function repeatedToWin(
   steps: readonly ComboStep[],
   from: number,
   max: number,
-  outAtStart: number,
+  putsOut: (out: number) => boolean,
   spend: Spend,
   trace?: ComboSearchLimits["trace"],
   value?: (state: GameState) => number,
@@ -787,12 +799,27 @@ function repeatedToWin(
       if (down !== null) {
         spend.left -= WIN_CHECK_COST;
         const end = down.game.state.result.over ? down.game.state : passOut(down.game.state, registry, me);
-        if (wins(end, me, outAtStart)) {
+        if (wins(end, me, putsOut)) {
           const win = { steps: [...all, ...down.steps], repeats, out: outOf(end) };
           if (end.result.over) return { win, best };
           if (won === null || win.out > won.out) {
             won = win;
             since = 0;
+          }
+        }
+        // Mana wins nothing until it is spent: played out as `spendOut` has
+        // it, and kept as steps of the line, for the bot has no plan of its
+        // own for a hundred mana.
+        if (poolSize(down.game.state.players[me]?.manaPool ?? []) >= MANA_TO_SPEND) {
+          spend.left -= WIN_CHECK_COST;
+          const { end: spent, steps: spending } = spentOut(down.game.state, registry, me);
+          if (wins(spent, me, putsOut)) {
+            const win = { steps: [...all, ...down.steps, ...spending], repeats, out: outOf(spent) };
+            if (spent.result.over) return { win, best };
+            if (won === null || win.out > won.out) {
+              won = win;
+              since = 0;
+            }
           }
         }
         if (won !== null && (since += 1) > DOUBLINGS_FOR_MORE) return none();
@@ -811,6 +838,7 @@ function repeatedToWin(
       trace?.([], "CHECK", `${repeats}: ${down === null ? "no wind-down" : "not won"}, ${spend.left} left, gains ${gainsOf(current.state, registry, me).join(",")}`);
       if (current.state.result.over || exhausted(spend) || capped) return none();
     }
+    const had = gainsOf(current.state, registry, me, pieces);
     let sim = current;
     const taken: ComboStep[] = [];
     const now: Action[] = [];
@@ -833,12 +861,54 @@ function repeatedToWin(
       if (sim.state.result.over) break;
     }
     if (taken.length < cycle.length && !sim.state.result.over) return none();
+    // A time round that gained nothing is the last: Basalt Monolith untapped
+    // with the last loop's mana and two Forests went round 256 times.
+    const gains = gainsOf(sim.state, registry, me, pieces);
+    if (!sim.state.result.over && !gains.some((n, i) => n > had[i]!)) return none();
     all.push(...taken);
     current = sim;
     before = now;
   }
   return none();
 }
+
+/** Our seat spending what a loop made, each of its moves written down as a
+ * step of the line. */
+class RecordingSeat extends SpendingRolloutController {
+  protected override readonly activationsATurn: number = MOST_SPENDS;
+  readonly steps: ComboStep[] = [];
+
+  override act(view: ControllerView): Action {
+    const action = super.act(view);
+    this.steps.push({ action, key: comboKey(view.state, this.playerId), what: describe(view.state, action, this.playerId) });
+    return action;
+  }
+}
+
+/** The most times one ability is used to spend a loop's mana: a hundred and
+ * twenty life across the table, a counter of Walking Ballista's each. */
+const MOST_SPENDS = 150;
+
+/** The turn played out from `state` with the mana floating there spent as v1
+ * spends it (`SpendingRolloutController`), every opponent passing, and the
+ * moves that did it. */
+function spentOut(state: GameState, registry: CardRegistry, me: PlayerId): { readonly end: GameState; readonly steps: readonly ComboStep[] } {
+  const spent = rollout(() => {
+    const seat = new RecordingSeat(me, registry);
+    const seats: Record<PlayerId, PlayerController> = {};
+    for (const player of state.turnOrder) seats[player] = player === me ? seat : new CombatRolloutController(player, registry);
+    const sim = Game.fromSnapshot(state, { registry, controllers: seats });
+    const turn = state.turn.number;
+    let ticks = 0;
+    sim.advanceUntil((s) => (ticks += 1) > MOST_TICKS || s.turn.number !== turn);
+    return { end: sim.state, steps: seat.steps };
+  });
+  // Out of time: nothing spent.
+  return spent ?? { end: state, steps: [] };
+}
+
+/** Most ticks the turn is played out for: an infinite loop's own guard. */
+const MOST_TICKS = 5_000;
 
 /** A cycle repeated: the count that wins, and (when scoring) the best
  * scoring count of those that don't. */
@@ -1047,9 +1117,10 @@ function movesOf(game: Game, registry: CardRegistry, me: PlayerId, pieces: Reado
     if (wanted !== null && makes !== undefined && !makes.every((c) => (wanted.size === 0 ? c === "W" || c === "C" : wanted.has(c) || c === "C"))) continue;
     const base = candidateActions(legal, me)[0];
     if (base === undefined) continue;
+    const forMana = legal.kind === "activate-ability" && legal.manaAbility === true;
     for (const [less, amount] of amountsOfX(base, legal, all).entries()) {
       for (const { action, cost } of variants(state, registry, legal, amount, me, isPiece, all)) {
-        if (idsOf(action).some(isPiece)) out.push({ action, cost: 1 + cost + less + (ours > 0 ? ONTO_THE_STACK : 0) });
+        if (idsOf(action).some(isPiece)) out.push({ action, cost: 1 + cost + less + (ours > 0 ? ONTO_THE_STACK : 0), forMana });
       }
     }
   }
@@ -1288,7 +1359,8 @@ function gainsOf(state: GameState, registry: CardRegistry, me: PlayerId, pieces?
   const library = opponents.reduce((n, p) => n + (state.zones.perPlayer[p]?.library.length ?? 0), 0);
   const ours = state.zones.shared.battlefield.filter((id) => state.objects[id]?.controller === me);
   let counters = 0;
-  for (const id of ours) for (const n of Object.values(state.objects[id]?.counters ?? {})) counters += n ?? 0;
+  // Not a -1/-1 counter: Devoted Druid untapping itself for nothing was a loop.
+  for (const id of ours) for (const [kind, n] of Object.entries(state.objects[id]?.counters ?? {})) if (kind !== "-1/-1") counters += n ?? 0;
   const paying = new Set(
     ours.filter((id) => {
       const object = state.objects[id];
