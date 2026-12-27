@@ -46,6 +46,7 @@
 import type { Action, LegalAction } from "../actions.js";
 import type { TargetRef } from "../target.js";
 import { isManaAbility } from "../abilities.js";
+import { computeCharacteristics } from "../characteristics.js";
 import { isNameableAs } from "../card-names.js";
 import type { CardRegistry } from "../cards.js";
 import { HeuristicBotController } from "../controller.js";
@@ -454,10 +455,11 @@ const MAX_LOOP_PERMANENTS = 200;
 export const COMBO_SEARCH_LIMITS: ComboSearchLimits = { nodes: 600, depth: 12, repeats: 256 };
 
 /** The most variants of one move's targets and sacrifice tried, the most ways
- * to aim it for each thing it could sacrifice, and the most looked through for
- * the one that repeats a step. */
+ * to aim it for each thing it could sacrifice, the most amounts for its X, and
+ * the most looked through for the one that repeats a step. */
 const MAX_VARIANTS = 8;
 const MAX_FILLINGS = 4;
+const MAX_AMOUNTS = 4;
 const ALL_VARIANTS = 64;
 
 /** The most answers to a choice of modes tried beside v1's. */
@@ -960,11 +962,12 @@ function describe(state: GameState, action: Action, me: PlayerId): string {
     modes?: readonly number[];
     manaColors?: readonly string[];
     name?: string;
+    xValue?: number;
   };
   const targets = (a.targets ?? []).map((t) =>
     t === null ? "-" : t.kind === "object" ? nameOf(state, t.object) : t.player === me ? "p:me" : "p:them",
   );
-  return [a.type, nameOf(state, a.card), nameOf(state, a.source), a.abilityIndex ?? "", nameOf(state, a.sacrifice), targets.join("+"), ...(a.modes !== undefined ? [a.modes.join("+")] : []), ...(a.manaColors !== undefined ? [a.manaColors.join("")] : []), ...(a.name !== undefined ? [a.name] : [])].join("|");
+  return [a.type, nameOf(state, a.card), nameOf(state, a.source), a.abilityIndex ?? "", nameOf(state, a.sacrifice), targets.join("+"), ...(a.modes !== undefined ? [a.modes.join("+")] : []), ...(a.manaColors !== undefined ? [a.manaColors.join("")] : []), ...(a.name !== undefined ? [a.name] : []), ...(a.xValue !== undefined ? [`X${a.xValue}`] : [])].join("|");
 }
 
 /** `action` played on a copy of `game` (`inPlace`: on `game` itself, for a
@@ -1044,8 +1047,10 @@ function movesOf(game: Game, registry: CardRegistry, me: PlayerId, pieces: Reado
     if (wanted !== null && makes !== undefined && !makes.every((c) => (wanted.size === 0 ? c === "W" || c === "C" : wanted.has(c) || c === "C"))) continue;
     const base = candidateActions(legal, me)[0];
     if (base === undefined) continue;
-    for (const { action, cost } of variants(state, registry, legal, base, me, isPiece, all)) {
-      if (idsOf(action).some(isPiece)) out.push({ action, cost: 1 + cost + (ours > 0 ? ONTO_THE_STACK : 0) });
+    for (const [less, amount] of amountsOfX(base, legal, all).entries()) {
+      for (const { action, cost } of variants(state, registry, legal, amount, me, isPiece, all)) {
+        if (idsOf(action).some(isPiece)) out.push({ action, cost: 1 + cost + less + (ours > 0 ? ONTO_THE_STACK : 0) });
+      }
     }
   }
   return out;
@@ -1082,6 +1087,18 @@ function colorsWanted(registry: CardRegistry, pieces: ReadonlySet<string>): Read
     colorsByPieces.set(pieces, found);
   }
   return found;
+}
+
+/** `base`, and with less for its X, which leaves mana for the rest of the
+ * combo: Walking Ballista for three on six lands left none of the {1}{W}
+ * Heliod, Sun-Crowned asks for. */
+function amountsOfX(base: Action, legal: Extract<LegalAction, { kind: "cast-spell" | "activate-ability" }>, all: boolean): Action[] {
+  const { xValue, delve, convoke } = base as { xValue?: number; delve?: unknown; convoke?: unknown };
+  // A delve or a convoke is picked for one X.
+  if (xValue === undefined || delve !== undefined || convoke !== undefined) return [base];
+  const least = Math.max(1, (legal as { xCost?: { minX?: number } }).xCost?.minX ?? 1);
+  const count = Math.max(1, Math.min(all ? ALL_VARIANTS : MAX_AMOUNTS, xValue - least + 1));
+  return Array.from({ length: count }, (_, less) => (less === 0 ? base : ({ ...base, xValue: xValue - less } as Action)));
 }
 
 /** `base` with each distinct sacrifice and target filling `legal` offers, by
@@ -1209,7 +1226,8 @@ function mark(state: GameState, registry: CardRegistry, me: PlayerId, pieces: Re
     if (!pieces.has(card.name)) continue;
     const object = state.objects[card.id];
     const damage = object?.damageMarked ?? 0;
-    standing.push(`${card.name}@${card.zone}${object?.tapped === true ? "T" : ""}${object?.attachedTo != null ? "+" : ""}${damage > 0 ? `d${damage}` : ""}`);
+    const given = card.zone === "battlefield" ? keywordsGiven(state, registry, card.id) : "";
+    standing.push(`${card.name}@${card.zone}${object?.tapped === true ? "T" : ""}${object?.attachedTo != null ? "+" : ""}${damage > 0 ? `d${damage}` : ""}${given}`);
   }
   // Our other cards on the battlefield count too: a cycle that sacrifices
   // the one Raging Goblin Kiki-Jiki copies goes round once.
@@ -1230,6 +1248,17 @@ function mark(state: GameState, registry: CardRegistry, me: PlayerId, pieces: Re
     gains: gainsOf(state, registry, me, pieces),
     at,
   };
+}
+
+/** The keywords a permanent has that its card doesn't print. Walking Ballista
+ * stood as it had before Heliod, Sun-Crowned gave it lifelink, so the line
+ * that paid for that was dropped as one that had got nowhere. */
+function keywordsGiven(state: GameState, registry: CardRegistry, id: ObjectId): string {
+  const object = state.objects[id];
+  if (object === undefined || !registry.has(object.cardName)) return "";
+  const printed = new Set<string>(registry.get(object.cardName).keywords);
+  const given = [...computeCharacteristics(state, registry, id).keywords].filter((keyword) => !printed.has(keyword)).sort();
+  return given.length > 0 ? `(${given.join()})` : "";
 }
 
 /** A position as the search remembers having been there: its standing with

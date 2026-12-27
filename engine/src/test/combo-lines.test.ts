@@ -144,6 +144,16 @@ describe("combo lines", () => {
     expect(played()).toBe("Thassa's Oracle");
   });
 
+  it("keeps mana for Heliod's lifelink out of Walking Ballista's X", () => {
+    const found = line(
+      { "Heliod, Sun-Crowned": "B", "Walking Ballista": "HB" },
+      Array<string>(6).fill("Plains"),
+      ["Heliod, Sun-Crowned"],
+      ["Walking Ballista"],
+    );
+    expect(found?.wins).toBe(true);
+  });
+
   it("keeps a combo's spells together a land short of casting both", () => {
     // One of them was cast for what it does alone the turn before the two
     // would have won.
