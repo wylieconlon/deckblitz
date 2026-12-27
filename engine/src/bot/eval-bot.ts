@@ -200,6 +200,7 @@ import {
   piecesInReach,
   readyCombos,
   searchCombos,
+  winsAfter,
 } from "./combo-lines.js";
 import { SPELLBOOK_COMBOS } from "./combos.generated.js";
 import type { ComboStep, ComboTable, SpellbookCombo } from "./combo-lines.js";
@@ -674,6 +675,9 @@ const COMBO_VALUE_NODES = 300;
  * (bot:lag, 2026-11-29; the user chose 3 s). Off the clock only the nodes
  * count. */
 const COMBO_CLOCK_BUDGETS = 3;
+
+/** Most cards a tutor is tried with, each a combo search (`comboTutor`). */
+const TUTOR_ASKS = 4;
 
 /** The most times a turn a combo line is searched for, each on another board,
  * and the simulated moves under which a search isn't one of them: with a
@@ -3281,9 +3285,11 @@ export class EvalBotController extends HeuristicBotController {
 
   /**
    * A search of our library for a card, answered with the one piece a
-   * decisive combo of our deck waits on (`oneShort`), when the search offers
-   * it and it goes somewhere the combo can use it from. The decision's own
-   * search scores a card in hand at a flat rate and can't see the combo.
+   * combo of our deck waits on (`oneShort`), when the search offers it and it
+   * goes somewhere the combo can use it from: the first that wins this turn
+   * (`winsAfter`), of up to {@link TUTOR_ASKS}, or else the most popular
+   * decisive combo's. The decision's own search scores a card in hand at a
+   * flat rate and can't see the combo.
    */
   private comboTutor(view: ControllerView): Action | null {
     if (!this.comboLines) return null;
@@ -3303,15 +3309,26 @@ export class EvalBotController extends HeuristicBotController {
             ? "G"
             : null;
     if (where === null) return null;
-    for (const { combo, missing } of oneShort(state, me, this.combosOfDeck(state))) {
+    const combos = this.combosOfDeck(state) ?? SPELLBOOK_COMBOS;
+    const offers = new Map<ObjectId, boolean>();
+    for (const { combo, missing } of oneShort(state, me, combos, true)) {
       const piece = combo.cards.find((c) => c.name === missing);
       // A card put on top of the library is drawn next: as good as in hand.
       if (piece === undefined || !(piece.zones.includes(where) || (where === "H" && piece.zones.includes("B")))) continue;
       const names = pieceNames(missing);
       const found = fromLibrary.find((id) => names.includes(state.objects[id]!.cardName));
-      if (found !== undefined) return { type: "choose-from-zone", player: me, chosen: [found] };
+      if (found !== undefined && !offers.has(found)) offers.set(found, isDecisive(combo));
     }
-    return null;
+    const take = (id: ObjectId): Action => ({ type: "choose-from-zone", player: me, chosen: [id] });
+    const ourMain =
+      activePlayerOf(state) === me && (state.turn.step === "precombat-main" || state.turn.step === "postcombat-main");
+    if (ourMain && awaiting.destination !== "library-top") {
+      const until = this.timeBudgetMs === Infinity ? Infinity : (this.askedAt ?? this.now()) + this.allowed * COMBO_CLOCK_BUDGETS;
+      const limits = until === Infinity ? COMBO_SEARCH_LIMITS : { ...COMBO_SEARCH_LIMITS, expired: () => this.now() >= until };
+      for (const id of [...offers.keys()].slice(0, TUTOR_ASKS)) if (winsAfter(state, this.cards, me, take(id), combos, limits)) return take(id);
+    }
+    const decisive = [...offers].find(([, wins]) => wins);
+    return decisive === undefined ? null : take(decisive[0]);
   }
 
   /**

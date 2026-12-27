@@ -294,12 +294,15 @@ function pieceReady(
 /**
  * The decisive combos of `combos` (`isDecisive`) exactly one piece short of
  * ready: each with the piece it waits on. What a tutor of ours should find
- * (`EvalBotController.comboTutor`).
+ * (`EvalBotController.comboTutor`). `every`: the others too, after them —
+ * Food Chain with Eternal Scourge is only infinite mana until there is
+ * something to spend it on (`winsAfter`).
  */
 export function oneShort(
   state: GameState,
   me: PlayerId,
   combos: readonly SpellbookCombo[] = SPELLBOOK_COMBOS,
+  every = false,
 ): readonly { readonly combo: SpellbookCombo; readonly missing: string }[] {
   const usable = ourUsable(state, me);
   const index = combosByCard(combos);
@@ -307,13 +310,13 @@ export function oneShort(
   const out: { combo: SpellbookCombo; missing: string }[] = [];
   for (const card of usable) {
     for (const combo of index.get(card.name) ?? []) {
-      if (seen.has(combo) || !isDecisive(combo)) continue;
+      if (seen.has(combo) || !(every || isDecisive(combo))) continue;
       seen.add(combo);
       const waiting = combo.cards.filter((piece) => !pieceReady(usable, piece));
       if (waiting.length === 1 && (waiting[0].quantity ?? 1) === 1) out.push({ combo, missing: waiting[0].name });
     }
   }
-  return out.sort((a, b) => b.combo.popularity - a.combo.popularity);
+  return out.sort((a, b) => Number(isDecisive(b.combo)) - Number(isDecisive(a.combo)) || b.combo.popularity - a.combo.popularity);
 }
 
 /** The names of our cards that are pieces of a decisive combo ready or one
@@ -1038,6 +1041,28 @@ function describe(state: GameState, action: Action, me: PlayerId): string {
     t === null ? "-" : t.kind === "object" ? nameOf(state, t.object) : t.player === me ? "p:me" : "p:them",
   );
   return [a.type, nameOf(state, a.card), nameOf(state, a.source), a.abilityIndex ?? "", nameOf(state, a.sacrifice), targets.join("+"), ...(a.modes !== undefined ? [a.modes.join("+")] : []), ...(a.manaColors !== undefined ? [a.manaColors.join("")] : []), ...(a.name !== undefined ? [a.name] : []), ...(a.xValue !== undefined ? [`X${a.xValue}`] : [])].join("|");
+}
+
+/**
+ * Whether a combo wins this turn once `action` is played and what is on the
+ * stack has resolved: a tutor's answer, by what it lets us do rather than by
+ * what the combo is listed as making.
+ */
+export function winsAfter(
+  state: GameState,
+  registry: CardRegistry,
+  me: PlayerId,
+  action: Action,
+  combos: readonly SpellbookCombo[],
+  limits: ComboSearchLimits = COMBO_SEARCH_LIMITS,
+): boolean {
+  let game = played(Game.fromSnapshot(state, { registry }), registry, me, action, true);
+  for (let i = 0; i < WIND_DOWN_STEPS && game !== null && game.state.awaiting === null && game.state.zones.shared.stack.length > 0; i += 1) {
+    game = played(game, registry, me, { type: "pass-priority", player: me }, true);
+  }
+  if (game === null || game.state.result.over || game.state.awaiting !== null) return false;
+  const ready = readyCombos(game.state, me, combos);
+  return ready.length > 0 && findComboLine(game.state, registry, me, ready, limits)?.wins === true;
 }
 
 /** `action` played on a copy of `game` (`inPlace`: on `game` itself, for a

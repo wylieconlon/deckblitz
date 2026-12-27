@@ -162,6 +162,19 @@ describe("combo lines", () => {
     expect(line(pieces, ["Forest", "Forest"], Object.keys(pieces), [])?.wins ?? false).toBe(false);
   });
 
+  it("finds the piece that wins with a tutor, though its combo is listed as making only mana", () => {
+    const whole: ComboTable = { names: ["Basalt Monolith", "Kinnan, Bonder Prodigy"], combos: [[1, 0, 0, "HB", 1, "HB"]] };
+    const game = table();
+    for (const name of ["Forest", "Forest", "Forest", "Swamp", "Swamp", "Kinnan, Bonder Prodigy"]) on(game, name);
+    for (const name of ["Demonic Tutor", "Walking Ballista"]) on(game, name, "hand");
+    for (const name of ["Sol Ring", "Basalt Monolith"]) game.debugSpawn(name, A, "library");
+    const tutor = game.state.zones.perPlayer[A].hand.find((id) => game.state.objects[id]!.cardName === "Demonic Tutor")!;
+    game.dispatch({ type: "cast-spell", player: A, card: tutor, targets: [] });
+    game.advanceUntil((s) => s.awaiting?.kind === "choose-from-zone");
+    const chosen = new EvalBotController(A, registry, { comboTable: () => whole }).act(game.controllerView(A));
+    expect(chosen.type === "choose-from-zone" ? chosen.chosen.map((id) => game.state.objects[id]!.cardName) : chosen.type).toEqual(["Basalt Monolith"]);
+  });
+
   it("keeps a combo's spells together a land short of casting both", () => {
     // One of them was cast for what it does alone the turn before the two
     // would have won.
