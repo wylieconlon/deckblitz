@@ -673,8 +673,10 @@ const COMBO_VALUE_NODES = 300;
  * Heliod and Walking Ballista on a board of 64 permanents took 150 nodes,
  * 5.6 s — and not more because a search that finds nothing ran to 13.5 s
  * (bot:lag, 2026-11-29; the user chose 3 s). Off the clock only the nodes
- * count. */
+ * count. And the least they get, for a short budget: at 0.1 s a decision
+ * Kiki-Jiki, Mirror Breaker with Pestermite ran out of time. */
 const COMBO_CLOCK_BUDGETS = 3;
+const COMBO_CLOCK_LEAST_MS = 1_000;
 
 /** Most cards a tutor is tried with, each a combo search (`comboTutor`). */
 const TUTOR_ASKS = 4;
@@ -3225,7 +3227,7 @@ export class EvalBotController extends HeuristicBotController {
     ].join();
     if (this.comboAsked.turn !== state.turn.number) this.comboAsked = { turn: state.turn.number, boards: [], long: 0, ms: 0 };
     const asks = this.comboAsked;
-    const left = this.allowed * COMBO_CLOCK_BUDGETS - asks.ms;
+    const left = this.comboClockMs() - asks.ms;
     if (asks.boards.includes(asked) || asks.long >= COMBO_ASKS || (this.timeBudgetMs !== Infinity && left <= 0)) return null;
     asks.boards.push(asked);
     // A win first, with the whole budget. Failing that, if some loop closed,
@@ -3254,6 +3256,11 @@ export class EvalBotController extends HeuristicBotController {
     const cycle = found.cycle !== undefined && found.cycle.times >= SHORTCUT_AT ? { ...found.cycle, marked: false, proposed: false } : undefined;
     this.comboLine = { turn: state.turn.number, steps: found.steps, next: 0, out, ...(cycle !== undefined ? { cycle } : {}) };
     return this.comboStep(view);
+  }
+
+  /** The time the turn's combo searches have together. */
+  private comboClockMs(): number {
+    return Math.max(this.allowed * COMBO_CLOCK_BUDGETS, COMBO_CLOCK_LEAST_MS);
   }
 
   /**
@@ -3323,7 +3330,7 @@ export class EvalBotController extends HeuristicBotController {
     const ourMain =
       activePlayerOf(state) === me && (state.turn.step === "precombat-main" || state.turn.step === "postcombat-main");
     if (ourMain && awaiting.destination !== "library-top") {
-      const until = this.timeBudgetMs === Infinity ? Infinity : (this.askedAt ?? this.now()) + this.allowed * COMBO_CLOCK_BUDGETS;
+      const until = this.timeBudgetMs === Infinity ? Infinity : (this.askedAt ?? this.now()) + this.comboClockMs();
       const limits = until === Infinity ? COMBO_SEARCH_LIMITS : { ...COMBO_SEARCH_LIMITS, expired: () => this.now() >= until };
       for (const id of [...offers.keys()].slice(0, TUTOR_ASKS)) if (winsAfter(state, this.cards, me, take(id), combos, limits)) return take(id);
     }

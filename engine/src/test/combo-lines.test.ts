@@ -321,15 +321,17 @@ describe("combo lines", () => {
     const combos = readyCombos(game.state, A);
     expect(findComboLine(game.state, registry, A, combos, { ...COMBO_SEARCH_LIMITS, expired: () => true })).toBeNull();
     expect(findComboLine(game.state, registry, A, combos, { ...COMBO_SEARCH_LIMITS, expired: () => false })).not.toBeNull();
-    const via = (now: () => number) => {
+    const via = (now: () => number, timeBudgetMs = 1000) => {
       const g = board();
-      const bot = new EvalBotController(A, registry, { timeBudgetMs: 1000, now });
+      const bot = new EvalBotController(A, registry, { timeBudgetMs, now });
       bot.act(g.controllerView(A));
       return bot.lastDecision?.via;
     };
     let t = 0;
     expect(via(() => (t += 4000))).not.toBe("combo line");
     expect(via(() => 0)).toBe("combo line");
+    // On a short budget the search still has a second (`COMBO_CLOCK_LEAST_MS`).
+    expect(via(() => (t += 5), 100)).toBe("combo line");
   });
 
   // Kiki-Jiki and Pestermite: a decisive combo none of the bots' decks hold,
