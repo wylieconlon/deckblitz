@@ -9,6 +9,7 @@ import { asPlayerId } from "../primitives.js";
 import type { ObjectId, PlayerId } from "../primitives.js";
 import { activePlayerOf } from "../state.js";
 import type { GameState } from "../state.js";
+import { workClock } from "../work-meter.js";
 
 // The removal census (2026-12-19, `docs/plans/removal-policy-review.md`): 68%
 // of the bots' instant removal was cast in the caster's own main phase with
@@ -102,6 +103,16 @@ describe("an instant's removal waits for its moment", () => {
     expect(castAt(waiting().act(game.controllerView(A)), held[0], ids[0])).toBe(true);
   });
 
+  it("is kept from one that earns on its controller's turn alone, until that turn begins", () => {
+    // Hero of Bladehold makes its Soldiers as it attacks.
+    const { game, held, ids } = mainPhase(3, ["Murder"], ["Hero of Bladehold"]);
+    const bot = waiting();
+    const first = bot.act(game.controllerView(A));
+    expect(first.type === "cast-spell" && first.card === held[0]).toBe(false);
+    game.advanceUntil((s) => s.turn.step === "upkeep" && s.priority.holder === A && activePlayerOf(s) === B);
+    expect(castAt(bot.act(game.controllerView(A)), held[0], ids[0])).toBe(true);
+  });
+
   it("is kept from a body however big, until it attacks", () => {
     // Ghalta is a 12/12 trampler and nothing more: no problem of ours until
     // he is pointed at us, and exiled then before he deals a point.
@@ -141,5 +152,20 @@ describe("an instant's removal waits for its moment", () => {
     playMain(plain.game, waiting());
     expect(plain.game.state.objects[plain.held[0]].zone).toBe("battlefield");
     expect(plain.game.state.objects[plain.held[1]].zone).toBe("battlefield");
+  });
+
+  it("keeps it whenever the time runs out, once the instant is the one kept", () => {
+    // Out of time as it asked whether another play would take the mana, it
+    // took that for a no: Chaos Warp went at Norn's Decree with the mana of
+    // Hurl Through Hell, kept for the Mycosynth Fiend that killed its seat a
+    // turn later (`bot:own-scores`, 2026-12-30).
+    const did = new Set<string>();
+    for (let ms = 1; ms <= 60; ms += 1) {
+      const { game } = mainPhase(4, ["Murder", "Scathe Zombies"], ["Craw Wurm"]);
+      const bot = new EvalBotController(A, registry, { timeBudgetMs: ms, now: workClock });
+      const action = bot.act(game.controllerView(A));
+      if ((bot as unknown as { instantHeld: unknown }).instantHeld !== null) did.add(action.type);
+    }
+    expect([...did]).toEqual(["pass-priority"]);
   });
 });

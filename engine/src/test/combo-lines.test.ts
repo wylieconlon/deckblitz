@@ -154,12 +154,19 @@ describe("combo lines", () => {
     expect(found?.wins).toBe(true);
   });
 
-  it("spends the mana Basalt Monolith makes with Kinnan on the Walking Ballista in hand", () => {
-    const pieces = { "Basalt Monolith": "B", "Kinnan, Bonder Prodigy": "B" };
-    const found = line(pieces, ["Forest", "Forest"], Object.keys(pieces), ["Walking Ballista"]);
+  it("goes round with Devoted Druid and Swift Reconfiguration, tapping it before each -1/-1 counter", () => {
+    const game = table();
+    const druid = on(game, "Devoted Druid");
+    const vehicle = on(game, "Swift Reconfiguration");
+    game.state.objects[vehicle]!.attachedTo = druid;
+    on(game, "Walking Ballista", "hand");
+    const cards = [
+      { name: "Devoted Druid", zones: "B" },
+      { name: "Swift Reconfiguration", zones: "B" },
+    ];
+    const found = findComboLine(game.state, registry, A, [{ id: "", cards, produces: [], popularity: 1 }]);
     expect(found?.wins).toBe(true);
-    expect(casts(found)).toContain("Walking Ballista");
-    expect(line(pieces, ["Forest", "Forest"], Object.keys(pieces), [])?.wins ?? false).toBe(false);
+    expect(found?.steps.some((s) => s.action.type === "activate-ability")).toBe(true);
   });
 
   it("finds the piece that wins with a tutor, though its combo is listed as making only mana", () => {

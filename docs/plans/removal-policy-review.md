@@ -253,7 +253,8 @@ creatures; something on the stack is the creature's doing or is being done to it
 step of the turn before the caster's own, when the mana is gone otherwise. Never waited on:
 
 - **an engine** (`engineScore` of a card a round or more): what it keeps doing is lost to its
-  controller from the turn it dies, so sooner is better;
+  controller from the turn it dies, so sooner is better (since 2026-12-31 only one that earns on every
+  turn, or as its controller's turn comes: the last section);
 - **a creature one hit from ending the caster** (its power the caster's life or more, or a
   commander that far from 21): one protection spell before the attack and there is nothing to aim at;
 - at 10 life or less, when the card would be discarded, while a spell-count payoff of the caster's
@@ -268,7 +269,11 @@ moment comes (the lesson of `holdsForASpell`: Transcendent Dragon sat in hand fo
 So v2 scores the waiting cast as it does any play, and only where it is the best one is it kept:
 `instantHeld`. For the rest of that turn, if the turn is the caster's, nothing is played that
 would leave the instant uncastable (`spendsInstantMana`, asked of the engine on the board each
-play leaves), and no turn plan is made over that mana. A bot that would rather develop than
+play leaves), and no turn plan is made over that mana. On the other players' turns, where its moment
+is, the mana was left to anything that beat passing until 2026-12-30: with Infernal Grasp held at 37
+points over passing for Toralf, the last two went on Dina, Essence Brewer for a third of a point.
+Now nothing below the held instant takes it there either, or, with something on the stack to answer,
+nothing that gains less than half as much. A bot that would rather develop than
 remove still develops; what changes is when the removal it chose is cast.
 
 **The first cut was by what the creature is worth** (an instant waits under 24 on the search's
@@ -308,3 +313,31 @@ kept at the end of the turn before its own" and "kills an engine at once, in its
 Nine older boards asked which creature dies with an instant in the caster's own main phase: six
 ask it with a sorcery now or as the creature attacks, and three found the exceptions above.
 `test/bot-instants-wait.test.ts`.
+
+## An engine waits for its controller's turn (built 2026-12-31)
+
+The user asked whether what the cards were measured to be worth (`card-strength.md`) could make the bots
+feel more like people, even where it wins nothing. What people aim at turned out to be what the bots aim at
+("What people aim at" there). When they fire is not. Of 51 instants people sent at a creature in the kept
+games, 39% were cast in their own main phase, and of 56 by the bots since the wait above 75%: two in three at
+an engine, which the wait let through at once.
+
+So an engine that earns on its controller's turn alone (Hero of Bladehold, Meren) is waited for till that
+turn begins, its mana kept: nothing is lost by it, and something worse may come down first. One that earns on
+every player's turn (`earnsOnEveryTurn`: Consecrated Sphinx, Sheoldred, the Apocalypse) still dies at once.
+
+The boards at which someone held such an instant as their turn began, 100 of people's and 349 of bots', the
+round played by the bots before and after (`.scratch/strength/three/holdsave.mjs`, `holdplay.mjs`):
+
+| | people themselves | before | after |
+|---|---|---|---|
+| people's boards: in the own main phase | 15% | 25% | 14% |
+| later in the round | 23% | 28% | 34% |
+| bots' boards: in the own main phase | | 18% | 11% |
+| later in the round | | 21% | 28% |
+
+**It costs nothing.** The 47 boards the two play differently, each round over six fresh deals with the hidden cards dealt
+anew, scored as the caster's next turn begins: +0.1 ± 1.2 points of win chance each, ten better and seven worse by two points or more.
+
+Four gate boards that asked which creature dies had an instant in the caster's own main phase again; they ask it on the
+creature's controller's turn now. New: "keeps Murder for the turn of an engine's controller, in its own main phase".
